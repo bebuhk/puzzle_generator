@@ -59,7 +59,8 @@ DEF = dict(
     # picture
     dpi=254.0,         # engraving resolution (254 dpi = 10 dots/mm); set the same line interval in the laser software
     gamma=1.0, contrast=1.0, brightness=0.0, levels=(0, 255), curve="", blur=0.0, sharpen=0.0,
-    dither="floyd",
+    max_dark=1.0,      # darkest tone after all corrections (1 = black, 0.4 = at most 40 % dark)
+    dither="none",     # none -> keep grey (laser driver dithers it, or greyscale/3D power mode); floyd/threshold -> 1-bit dots
 )
 COL_CUT = "#ff0000"        # pure RGB red = cut
 TILINGS = {"A": "grid", "B": "organic", "C": "honeycomb", "D": "rings"}
@@ -625,6 +626,12 @@ def prepare_image(path, W, H, o):
         im = im.filter(ImageFilter.GaussianBlur(o["blur"] * px_mm))
     if o["sharpen"] > 0:
         im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=int(100 * o["sharpen"]), threshold=2))
+    return tone_and_dither(im, o)
+
+
+def tone_and_dither(im, o):
+    """Tone-correct a greyscale PIL image and dither it (or keep grey with dither=none)."""
+    from PIL import Image
     # tone correction: levels -> gamma -> brightness/contrast -> custom curve
     lo, hi = o["levels"]
     x = np.arange(256) / 255.0
@@ -634,7 +641,10 @@ def prepare_image(path, W, H, o):
     if o["curve"]:
         cx, cy = parse_curve(o["curve"])
         y = np.interp(y, cx, cy)
+    y = 1 - (1 - y) * o["max_dark"]          # cap the darkness: black -> max_dark
     im = im.point([int(round(v * 255)) for v in y])
+    if o["dither"] == "none":
+        return im
     if o["dither"] == "threshold":
         return im.point(lambda v: 255 if v >= 128 else 0).convert("1", dither=Image.Dither.NONE)
     return im.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
@@ -644,7 +654,7 @@ def prepare_image(path, W, H, o):
 def write_svg(r, o, fname, bw=None):
     import base64, io
     W, H, m, sw = r["W"], r["H"], o["margin"], o["stroke"]
-    TW, TH = W + 2 * m, H + 2 * m
+    TW, TH = W + 2 * m, r.get("img_h", H) + 2 * m
     ink = 'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" inkscape:groupmode="layer"'
     s = ['<?xml version="1.0" encoding="UTF-8"?>',
          f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
@@ -657,8 +667,10 @@ def write_svg(r, o, fname, bw=None):
         buf = io.BytesIO()
         bw.save(buf, format="PNG", optimize=True)
         data = base64.b64encode(buf.getvalue()).decode()
-        s.append(f'  <image x="{m}" y="{m}" width="{W}" height="{H}" preserveAspectRatio="none" '
-                 f'style="image-rendering:pixelated" xlink:href="data:image/png;base64,{data}"/>')
+        IH = r.get("img_h", H)
+        pix = 'style="image-rendering:pixelated" ' if bw.mode == "1" else ""   # crisp dots, smooth grey
+        s.append(f'  <image x="{m}" y="{m}" width="{W}" height="{IH}" preserveAspectRatio="none" '
+                 f'{pix}xlink:href="data:image/png;base64,{data}"/>')
     else:
         s.append(f'  <!-- no picture: run with --image photo.jpg, or place one at x={m} y={m} size {W}x{H} mm -->')
     s.append('</g>')
@@ -666,10 +678,12 @@ def write_svg(r, o, fname, bw=None):
              f'stroke="{COL_CUT}" stroke-width="{sw}">')
     for c in r["curves"]:
         s.append('  <path d="M ' + " L ".join(f"{x + m:.3f} {y + m:.3f}" for x, y in c) + '"/>')
-    s += ['</g>',
-          f'<g id="CUT_frame" inkscape:label="CUT outer frame (red hairline, cut last)" {ink} fill="none" '
-          f'stroke="{COL_CUT}" stroke-width="{sw}">',
-          f'  <rect x="{m}" y="{m}" width="{W}" height="{H}"/>', '</g>', '</svg>']
+    s.append('</g>')
+    if r.get("frame", True):
+        s += [f'<g id="CUT_frame" inkscape:label="CUT outer frame (red hairline, cut last)" {ink} fill="none" '
+              f'stroke="{COL_CUT}" stroke-width="{sw}">',
+              f'  <rect x="{m}" y="{m}" width="{W}" height="{H}"/>', '</g>']
+    s.append('</svg>')
     open(fname, "w").write("\n".join(s))
 
 
@@ -677,15 +691,61 @@ def write_preview(r, o, bw, fname, scale=4.0):
     """Quick PNG: picture + red cut lines (scale = pixels per mm)."""
     from PIL import Image, ImageDraw
     W, H, m = r["W"], r["H"], o["margin"]
-    img = Image.new("RGB", (round((W + 2 * m) * scale), round((H + 2 * m) * scale)), "white")
+    IH = r.get("img_h", H)
+    img = Image.new("RGB", (round((W + 2 * m) * scale), round((IH + 2 * m) * scale)), "white")
     if bw is not None:
-        img.paste(bw.convert("L").resize((round(W * scale), round(H * scale))).convert("RGB"),
+        img.paste(bw.convert("L").resize((round(W * scale), round(IH * scale))).convert("RGB"),
                   (round(m * scale), round(m * scale)))
     d = ImageDraw.Draw(img)
     for c in r["curves"]:
         d.line([((x + m) * scale, (y + m) * scale) for x, y in c], fill=(255, 0, 0), width=2)
-    d.rectangle([m * scale, m * scale, (W + m) * scale, (H + m) * scale], outline=(255, 0, 0), width=2)
+    if r.get("frame", True):
+        d.rectangle([m * scale, m * scale, (W + m) * scale, (H + m) * scale], outline=(255, 0, 0), width=2)
     img.save(fname)
+
+
+def cut_test_window(r, o, bw, win, at, ramp):
+    """Keep only the pieces lying completely inside a win[0] x win[1] mm window centred at `at`
+    (fractions of the board). Returns (r2, bw2) for write_svg: closed outlines of those pieces,
+    picture cropped to them, optionally a grey ramp (0..100 % in 10 steps) engraved below."""
+    from shapely.geometry import box
+    from shapely.ops import linemerge
+    from PIL import Image
+    W, H = r["W"], r["H"]
+    ww, wh = min(win[0], W), min(win[1], H) - (12 if ramp else 0)
+    cx = min(max(at[0] * W, ww / 2), W - ww / 2)
+    cy = min(max(at[1] * H, wh / 2), H - wh / 2)
+    window = box(cx - ww / 2, cy - wh / 2, cx + ww / 2, cy + wh / 2).buffer(0.01)
+    lines = [LineString(c) for c in r["curves"]] + [LineString([(0, 0), (W, 0), (W, H), (0, H), (0, 0)])]
+    sel = [p for p in polygonize(unary_union(lines)) if p.within(window)]
+    if not sel:
+        raise SystemExit(f"no complete piece fits into {win[0]}x{win[1]} mm - make --test-window bigger")
+    x0, y0, x1, y1 = unary_union(sel).bounds
+    edges = linemerge(unary_union([p.exterior for p in sel]))
+    edges = list(edges.geoms) if hasattr(edges, "geoms") else [edges]
+    r2 = dict(r, W=x1 - x0, H=y1 - y0, frame=False, npieces=len(sel), offset=(x0, y0),
+              curves=[[(x - x0, y - y0) for x, y in e.coords] for e in edges])
+    px = o["dpi"] / 25.4
+    bw2 = None
+    if bw is not None:
+        bw2 = bw.crop((round(x0 * px), round(y0 * px), round(x1 * px), round(y1 * px)))
+    if ramp:                                  # 10 patches 10..100 % dark, through the same tone curve
+        rh = 12.0
+        pw = round(r2["W"] * px); ph = round(rh * px); gap = round(1.0 * px)
+        g = Image.new("L", (pw, ph), 255)
+        n = 10
+        step = pw / n
+        for k in range(n):
+            g.paste(round(255 * (1 - (k + 1) / n)),
+                    (round(k * step) + gap // 2, gap, round((k + 1) * step) - gap // 2, ph - gap))
+        g = tone_and_dither(g, o)
+        top = bw2 if bw2 is not None else Image.new(g.mode, (pw, round(r2["H"] * px)), 255)
+        full = Image.new(g.mode, (pw, top.size[1] + ph), 255)
+        full.paste(top.convert(g.mode), (0, 0))
+        full.paste(g, (0, top.size[1]))
+        bw2 = full
+        r2["img_h"] = r2["H"] + rh
+    return r2, bw2
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -711,7 +771,11 @@ def write_reproduce(a, out):
              "--brightness", a.brightness, "--levels", *a.levels]
     if a.curve:
         args += ["--curve", a.curve]
-    args += ["--blur", a.blur, "--sharpen", a.sharpen, "--dither", a.dither]
+    args += ["--max-dark", a.max_dark, "--blur", a.blur, "--sharpen", a.sharpen, "--dither", a.dither]
+    if a.test_window:
+        args += ["--test-window", *a.test_window, "--test-at", *a.test_at]
+    if a.ramp:
+        args += ["--ramp"]
     if a.preview:
         args += ["--preview"]
     args += ["--out", _rel(out)]
@@ -753,14 +817,29 @@ def main():
     g.add_argument("--curve", default=DEF["curve"], help='custom tone curve "in:out,...", e.g. "0:0,0.5:0.6,1:1"')
     g.add_argument("--blur", type=float, default=DEF["blur"], help="gaussian blur radius in mm before dithering")
     g.add_argument("--sharpen", type=float, default=DEF["sharpen"], help="unsharp mask strength, e.g. 0.8")
-    g.add_argument("--dither", default=DEF["dither"], choices=["floyd", "threshold"])
+    g.add_argument("--max-dark", type=float, default=DEF["max_dark"],
+                   help="darkest tone after all corrections, 0..1 (e.g. 0.4: black becomes 40%% grey / fewer dots)")
+    g.add_argument("--dither", default=DEF["dither"], choices=["floyd", "threshold", "none"],
+                   help="none (default) = keep grey tones: the laser driver dithers them, or engraves with power per grey "
+                        "value in greyscale/3D mode. floyd/threshold = convert to black/white dots here")
     g.add_argument("--preview", action="store_true", help="also write a PNG preview")
+    t = ap.add_argument_group("test piece")
+    t.add_argument("--test-window", type=float, nargs=2, default=None, metavar=("W", "H"),
+                   help="only output the pieces lying completely inside a W x H mm window (size of your test wood)")
+    t.add_argument("--test-at", type=float, nargs=2, default=None, metavar=("FX", "FY"),
+                   help="window centre as fractions of the board (default: --center)")
+    t.add_argument("--ramp", action="store_true",
+                   help="with --test-window: engrave a 10-step grey ramp (10..100%% dark) below the pieces")
     a = ap.parse_args()
     o = dict(DEF)
     o.update(style=a.style, layout=a.layout, pieces=a.pieces, seed=a.seed, width=a.width, height=a.height,
              flow=a.flow, wobble=a.wobble, min_neck=a.min_neck, center=tuple(a.center),
              dpi=a.dpi, gamma=a.gamma, contrast=a.contrast, brightness=a.brightness, levels=tuple(a.levels),
-             curve=a.curve, blur=a.blur, sharpen=a.sharpen, dither=a.dither)
+             curve=a.curve, blur=a.blur, sharpen=a.sharpen, dither=a.dither, max_dark=a.max_dark)
+    if a.test_at is None:
+        a.test_at = list(a.center)
+    if a.ramp and not a.test_window:
+        ap.error("--ramp needs --test-window")
     long_, short_ = max(o["width"], o["height"]), min(o["width"], o["height"])
     orient = a.orientation
     if orient == "auto" and a.image:
@@ -773,17 +852,26 @@ def main():
     r = build(o)
     c = check(r, o)
     out = a.out or f"puzzle_{'+'.join(r['parts'])}_{o['layout'] if len(r['tilings']) > 1 else 'single'}_seed{o['seed']}.svg"
+    if a.test_window and not a.out:
+        out = out[:-4] + f"_test{a.test_window[0]:g}x{a.test_window[1]:g}.svg"
     if not os.path.dirname(out):
         out = os.path.join(HERE, "puzzles_generated", datetime.date.today().isoformat(), out)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     bw = prepare_image(a.image, r["W"], r["H"], o) if a.image else None
-    write_svg(r, o, out, bw)
+    rw, bww = (cut_test_window(r, o, bw, a.test_window, a.test_at, a.ramp) if a.test_window else (r, bw))
+    write_svg(rw, o, out, bww)
     if a.preview:
-        write_preview(r, o, bw, out.rsplit(".", 1)[0] + "_preview.png")
+        write_preview(rw, o, bww, out.rsplit(".", 1)[0] + "_preview.png")
     write_reproduce(a, out)
     ok = c["pieces"] == c["expected"] and c["invalid"] == 0 and c["area_err"] < 1
+    if a.test_window:
+        print(f"TEST: {rw['npieces']} whole pieces, cut area {rw['W']:.0f}x{rw.get('img_h', rw['H']):.0f} mm"
+              f"{' (incl. 12 mm grey ramp, 10..100% left->right)' if a.ramp else ''}")
+        print(f"  test area top-left = ({rw['offset'][0]:.2f}, {rw['offset'][1]:.2f}) mm on the full board's picture "
+              f"-> to align the full {r['W']:.0f}x{r['H']:.0f} mm photo, place it at "
+              f"x={o['margin'] - rw['offset'][0]:.2f} y={o['margin'] - rw['offset'][1]:.2f} mm in this file")
     if bw is not None:
-        print(f"picture: {bw.size[0]}x{bw.size[1]} dots, black {100 - np.asarray(bw).mean() * 100:.0f}% "
+        print(f"picture: {bw.size[0]}x{bw.size[1]} dots, black {100 - np.asarray(bw).mean() / (255 if bw.mode == 'L' else 1) * 100:.0f}% "
               f"({r['W']:.0f}x{r['H']:.0f} mm @ {o['dpi']:.0f} dpi)")
     print(f"{out}\n  pieces {c['pieces']} (cells {c['expected']})  geometry {'OK' if ok else 'PROBLEM'}\n"
           f"  piece area min/mean/max {c['min_area']:.0f}/{c['mean_area']:.0f}/{c['max_area']:.0f} mm2\n"

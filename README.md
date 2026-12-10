@@ -105,8 +105,9 @@ What happens:
   Force it with `--orientation landscape` or `--orientation portrait`.
 - **Cropping:** if the photo's proportions don't match, it is trimmed: **too tall → cut from the top,
   too wide → cut from the right.**
-- **Black & white:** the photo is converted to pure black/white dots (dithering) at 254 dpi
-  (10 dots per mm) and embedded in the SVG. Black = burn.
+- **Picture:** the tone-corrected photo is embedded in the SVG as a smooth greyscale image at 254 dpi
+  (10 px per mm). Darker = more burn. With `--dither floyd` it is instead converted to pure black/white
+  dots here (looks "pixelated" when zoomed in; that is the dot pattern the laser burns).
 - **Cut lines:** all puzzle lines and the outer frame are **pure red (#FF0000), 0.01 mm hairline**.
 - `--preview` also writes a PNG with photo + red lines, to check the result without opening the SVG.
 
@@ -120,17 +121,28 @@ Do test engravings on scrap, then adjust:
 | `--levels 20 235` | black and white point: everything below 20 → full black, above 235 → white |
 | `--contrast 1.2` / `--brightness 0.05` | classic contrast / brightness |
 | `--curve "0:0,0.4:0.55,1:1"` | your own tone curve, as input:output pairs from 0 (black) to 1 (white). Use this for any measured correction from your test strips |
-| `--blur 0.1` | gaussian smoothing in mm before dithering (less noisy dots) |
+| `--max-dark 0.5` | darkest tone after all corrections: black becomes 50 % grey (less power / fewer dots). Use when everything above a certain power looks fully dark |
+| `--blur 0.1` | gaussian smoothing in mm (less noisy dots) |
 | `--sharpen 0.8` | crisper detail |
 | `--dpi 254` | dot resolution; set the **same line interval in the laser software** (254 dpi = 0.1 mm) |
+| `--dither floyd` | convert to black/white dots in the script instead of the laser driver |
 | `--dither threshold` | hard black/white instead of dots (graphic look) |
 
 The script prints how much of the picture is black, which helps when comparing settings.
 
+### Test piece
+
+`--test-window 100 80` outputs only the pieces lying completely inside a 100 × 80 mm window (your test
+wood), as closed outlines, with the picture cropped to them. `--test-at 0.4 0.6` moves the window
+(fractions of the board, default `--center`). `--ramp` engraves 10 grey patches (10 → 100 % dark, left
+to right) below them, processed with the same tone settings, so you can see where the burn saturates.
+
 ## 4. Laser settings and order
 
 Load the SVG into your laser software (e.g. LightBurn):
-- **Picture:** image mode **"Pass-through"** (or "Threshold"), because the image is already dithered.
+- **Picture:** greyscale (default): a dithering mode of your software (e.g. "Jarvis"/"Stucki"/"Ordered"), or
+  "Grayscale"/"3D" where power follows the grey value. With `--dither floyd`: "Pass-through"
+  (or "Threshold"), because the image is already dithered.
   Line interval = 25.4 / dpi mm (0.1 mm at 254 dpi). Power and speed tuned for engraving.
 - **Red lines:** cut, power and speed tuned to cut through 5 mm MDF.
 
