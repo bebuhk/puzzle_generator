@@ -49,7 +49,10 @@ chmod +x puzzle_styles.py
 uv run puzzle_styles.py --style C+D --layout radial
 ```
 
-The script writes an SVG and prints a short check, for example:
+The script writes an SVG into `puzzles_generated/YYYY-MM-DD/` (today's date), plus a
+`<name>_reproduce.sh` with the exact command that made it (every option spelled out). Run that file
+(`./puzzles_generated/2026-12-10/puzzle_C+D_radial_seed1_reproduce.sh`) to regenerate the same SVG
+(and preview). An `--out` that includes a folder is used as given. It also prints a short check, for example:
 
 ```
 puzzle_C+D_radial_seed1.svg
@@ -153,3 +156,10 @@ opening, put glue on top, then press the lid plate on centred.
 - **Honeycomb pieces too small / few tabs** → lower `--pieces` (e.g. 260).
 - **Tabs feel fragile** → raise `--min-neck` to 5.
 - **Pieces too loose / too tight after cutting** → that's kerf; the puzzle has no kerf compensation on purpose (pieces should slide). For tighter fit, use a thinner kerf (focus, power) rather than changing the file.
+
+
+## bene notes
+
+```bash
+uv run puzzle_styles.py --style A+D --image IMG_0765.heic --center 0.42 0.62 --preview
+```

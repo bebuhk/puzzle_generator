@@ -32,7 +32,10 @@ Then each edge gets a tab, placed only where it keeps a safe distance from every
 Run with uv (installs everything automatically):  uv run puzzle_styles.py --style A
 """
 import argparse
+import datetime
 import math
+import os
+import shlex
 import random
 import numpy as np
 from scipy.spatial import Voronoi, cKDTree
@@ -685,6 +688,46 @@ def write_preview(r, o, bw, fname, scale=4.0):
     img.save(fname)
 
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _rel(path):
+    """Path relative to the script folder if it lies inside it, else absolute."""
+    p = os.path.abspath(path)
+    return os.path.relpath(p, HERE) if os.path.commonpath([p, HERE]) == HERE else p
+
+
+def write_reproduce(a, out):
+    """Write <out>_reproduce.sh: the exact command (every option spelled out, so later changes to the
+    defaults don't matter) that regenerates this SVG (and preview) at the same path."""
+    args = ["--style", a.style, "--layout", a.layout, "--pieces", a.pieces, "--seed", a.seed,
+            "--width", a.width, "--height", a.height, "--flow", a.flow]
+    if a.wobble is not None:
+        args += ["--wobble", a.wobble]
+    args += ["--min-neck", a.min_neck, "--center", *a.center]
+    if a.image:
+        args += ["--image", _rel(a.image)]
+    args += ["--orientation", a.orientation, "--dpi", a.dpi, "--gamma", a.gamma, "--contrast", a.contrast,
+             "--brightness", a.brightness, "--levels", *a.levels]
+    if a.curve:
+        args += ["--curve", a.curve]
+    args += ["--blur", a.blur, "--sharpen", a.sharpen, "--dither", a.dither]
+    if a.preview:
+        args += ["--preview"]
+    args += ["--out", _rel(out)]
+    cmd = " ".join(shlex.quote(str(x)) for x in ["uv", "run", "puzzle_styles.py", *args])
+    to_root = os.path.relpath(HERE, os.path.dirname(os.path.abspath(out)))
+    fname = out.rsplit(".", 1)[0] + "_reproduce.sh"
+    with open(fname, "w") as f:
+        f.write("#!/usr/bin/env bash\n"
+                f"# Regenerates {os.path.basename(out)}{' (+ preview)' if a.preview else ''}"
+                f" - created {datetime.datetime.now().isoformat(timespec='seconds')}\n"
+                "set -euo pipefail\n"
+                f'cd "$(dirname "$0")/{to_root}"\n'
+                f"{cmd}\n")
+    os.chmod(fname, 0o755)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--style", default=DEF["style"], help="A, B, C, D or combos like B+C, A+C+D")
@@ -697,7 +740,7 @@ def main():
     ap.add_argument("--wobble", type=float, default=DEF["wobble"], help="S-curve on edges in mm (default auto)")
     ap.add_argument("--min-neck", type=float, default=DEF["min_neck"])
     ap.add_argument("--center", type=float, nargs=2, default=DEF["center"], help="focal point as fractions, e.g. 0.3 0.6")
-    ap.add_argument("--out", default=None, help="output file name")
+    ap.add_argument("--out", default=None, help="output file name; a bare name goes into puzzles_generated/YYYY-MM-DD/")
     g = ap.add_argument_group("picture")
     g.add_argument("--image", default=None, help="photo to engrave (jpg/png/...)")
     g.add_argument("--orientation", default="auto", choices=["auto", "landscape", "portrait"],
@@ -730,10 +773,14 @@ def main():
     r = build(o)
     c = check(r, o)
     out = a.out or f"puzzle_{'+'.join(r['parts'])}_{o['layout'] if len(r['tilings']) > 1 else 'single'}_seed{o['seed']}.svg"
+    if not os.path.dirname(out):
+        out = os.path.join(HERE, "puzzles_generated", datetime.date.today().isoformat(), out)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     bw = prepare_image(a.image, r["W"], r["H"], o) if a.image else None
     write_svg(r, o, out, bw)
     if a.preview:
         write_preview(r, o, bw, out.rsplit(".", 1)[0] + "_preview.png")
+    write_reproduce(a, out)
     ok = c["pieces"] == c["expected"] and c["invalid"] == 0 and c["area_err"] < 1
     if bw is not None:
         print(f"picture: {bw.size[0]}x{bw.size[1]} dots, black {100 - np.asarray(bw).mean() * 100:.0f}% "
