@@ -175,3 +175,14 @@ opening, put glue on top, then press the lid plate on centred.
 ```bash
 uv run puzzle_styles.py --style A+D --image IMG_0765.heic --center 0.42 0.62 --preview
 ```
+
+
+run this for a 49x36 cm 300 pieces puzzle (only tiles, no image) 
+```bash
+uv run puzzle_styles.py --style A+D --layout radial --pieces 300 --seed 1 --width 490.0 --height 360.0 --flow 15.0 --min-neck 4.5 --center 0.42 0.62 --orientation portrait --dpi 254.0 --gamma 1.0 --contrast 1.0 --brightness 0.0 --levels 0 255 --max-dark 1.0 --blur 0.0 --sharpen 0.0 --dither none --preview --out puzzles_generated/2026-12-10/puzzle_A+D_single_seed1.svg
+```
+or shorter
+```bash
+uv run puzzle_styles.py --style A+D --center 0.42 0.62 --orientation portrait --preview
+```
+
